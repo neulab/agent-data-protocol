@@ -25,6 +25,7 @@ RESPONSE_FORMAT_PROMPT = re.compile(
     r"\nYour response should use the following format:.*\Z",
     re.DOTALL,
 )
+TERMINAL_CONTROL_KEYS = ("C-c", "C-d")
 TERMINAL_TASK_DESCRIPTION_MARKER = "\n\nTask Description:\n"
 
 
@@ -152,6 +153,13 @@ def split_terminal_task_description_prompt(trajectory: ATIFTrajectory) -> bool:
     return True
 
 
+def terminal_arguments(keys: str) -> dict[str, Any]:
+    command = keys.rstrip("\r\n")
+    if command in TERMINAL_CONTROL_KEYS:
+        return {"command": command, "is_input": True}
+    return {"command": command}
+
+
 def structure_terminal_json_step(step: Step) -> bool:
     """Convert a complete text-only action batch, leaving ambiguous steps intact."""
     if (
@@ -188,7 +196,7 @@ def structure_terminal_json_step(step: Step) -> bool:
             ToolCall(
                 tool_call_id=f"terminal_{step.step_id}_{index}",
                 function_name="terminal",
-                arguments={"command": keys.rstrip("\r\n")},
+                arguments=terminal_arguments(keys),
                 extra={"raw_format": "terminal_json"},
             )
         )
@@ -228,11 +236,24 @@ def standardize_tools(trajectory: ATIFTrajectory) -> ATIFTrajectory:
     return normalized
 
 
+def normalize_terminal_steps(trajectory: ATIFTrajectory) -> None:
+    split_terminal_task_description_prompt(trajectory)
+    for step in trajectory.steps:
+        if not step.tool_calls:
+            structure_terminal_json_step(step)
+            continue
+        # The raw converter may already have extracted commands from a batch.
+        for call in step.tool_calls:
+            if (
+                call.function_name == "terminal"
+                and call.arguments.get("command") in TERMINAL_CONTROL_KEYS
+            ):
+                call.arguments.setdefault("is_input", True)
+
+
 def normalize_terminal_trajectory(trajectory: ATIFTrajectory) -> ATIFTrajectory:
     normalized = standardize_tools(normalize_atif_trajectory(trajectory))
-    split_terminal_task_description_prompt(normalized)
-    for step in normalized.steps:
-        structure_terminal_json_step(step)
+    normalize_terminal_steps(normalized)
     normalized.steps = renumber_steps(
         [step for step in normalized.steps if not is_empty_message_only_step(step)]
     )

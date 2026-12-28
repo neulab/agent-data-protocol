@@ -290,7 +290,10 @@ def standardized_event_to_openhands_v0_message(
             function_name = "execute_ipython_cell"
             code_content = f'{event.language}("{code_content}")'
         arg = function_args.get(function_name, "code")
-        code_action = format_function(function_name, {arg: code_content})
+        arguments = {arg: code_content}
+        if function_name == "execute_bash" and event.is_input:
+            arguments["is_input"] = "true"
+        code_action = format_function(function_name, arguments)
         return {"from": "function_call", "value": f"{thought}{code_action}"}
 
     elif isinstance(event, MessageAction):
@@ -341,6 +344,20 @@ def standardized_event_to_openhands_v0_message(
         raise ValueError(f"Unknown event type: {type(event)}\n{event}")
 
 
+def follows_terminal_batch(events, index: int) -> bool:
+    """Was a terminal command followed by finish in the same JSON response?"""
+    if index < 2:
+        return False
+    command, finish = events[index - 2 : index]
+    return (
+        isinstance(command, CodeAction)
+        and command.language == "bash"
+        and command.batch_id is not None
+        and isinstance(finish, MessageAction)
+        and finish.batch_id == command.batch_id
+    )
+
+
 def process_row(line, is_web, api_env, api_tool_description, api_sigs):
     trajectory = load_trajectory(line)
     id = trajectory.id
@@ -379,8 +396,17 @@ def process_row(line, is_web, api_env, api_tool_description, api_sigs):
 
             # Match observations to function_calls
             if conversations[-1]["from"] == "function_call" and isinstance(event, TextObservation):
-                message["from"] = "observation"
                 function_name = extract_function_call(conversations[-1]["value"])
+                # Unlinked terminal output belongs to the command, not the completion signal.
+                if (
+                    function_name == "finish"
+                    and message["from"] == "human"
+                    and event.tool_call_id is None
+                    and "New Terminal Output:" in event.content
+                    and follows_terminal_batch(events, i)
+                ):
+                    function_name = "execute_bash"
+                message["from"] = "observation"
                 if function_name:
                     message["value"] = ensure_execution_result_prefix(
                         message["value"], function_name

@@ -24,6 +24,7 @@ class ApiAction:
     reasoning_content: str | None = None
     reward: Any | None = None
     tool_call_id: str | None = None
+    batch_id: int | None = None
 
 
 @dataclass
@@ -34,6 +35,8 @@ class CodeAction:
     reasoning_content: str | None = None
     reward: Any | None = None
     tool_call_id: str | None = None
+    batch_id: int | None = None
+    is_input: bool = False
 
 
 @dataclass
@@ -42,6 +45,7 @@ class MessageAction:
     description: str | None = None
     reasoning_content: str | None = None
     reward: Any | None = None
+    batch_id: int | None = None
 
 
 @dataclass
@@ -115,6 +119,7 @@ def _code_action_from_tool_call(
         return CodeAction(
             tool_call_id=tool_call.tool_call_id,
             language="bash",
+            is_input=args.get("is_input") is True,
             content=str(args.get("command", "")),
             description=description,
             reasoning_content=reasoning_content,
@@ -265,9 +270,11 @@ def _trajectory_events(trajectory: ATIFTrajectory) -> list[Any]:
         consumed_result_ids: set[int] = set()
         if step.tool_calls:
             for tool_call in step.tool_calls:
-                events.append(
-                    _action_from_tool_call(step.message, step.reasoning_content, tool_call)
-                )
+                action = _action_from_tool_call(step.message, step.reasoning_content, tool_call)
+                # Keep explicit JSON batches separate from adjacent ungrouped calls.
+                if (tool_call.extra or {}).get("raw_format") == "terminal_json":
+                    action.batch_id = step.step_id
+                events.append(action)
                 result = results_by_call_id.get(tool_call.tool_call_id)
                 if result is not None:
                     consumed_result_ids.add(id(result))

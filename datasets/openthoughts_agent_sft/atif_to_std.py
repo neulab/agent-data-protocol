@@ -5,17 +5,14 @@ import sys
 
 from schema.atif import ATIFTrajectory, normalize_atif_trajectory
 from scripts.atif_to_std_common import (
-    split_terminal_task_description_prompt,
+    normalize_terminal_steps,
     standardize_tools,
-    structure_terminal_json_step,
 )
 
 
 def normalize_openthoughts_agent(trajectory: ATIFTrajectory) -> ATIFTrajectory:
     normalized = standardize_tools(normalize_atif_trajectory(trajectory))
-    split_terminal_task_description_prompt(normalized)
-    for step in normalized.steps:
-        structure_terminal_json_step(step)
+    normalize_terminal_steps(normalized)
     return normalized
 
 

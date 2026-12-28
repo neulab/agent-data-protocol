@@ -2,6 +2,7 @@ import importlib
 import json
 import sys
 import types
+from pathlib import Path
 
 
 def import_openhands_v0_converter(monkeypatch):
@@ -250,3 +251,50 @@ def test_openhands_v0_converter_does_not_duplicate_execution_result_prefix(monke
     )
 
     assert result["conversations"][2]["content"].count("EXECUTION RESULT of") == 1
+
+
+def test_terminal_output_in_mixed_batch_belongs_to_bash(monkeypatch):
+    converter = import_openhands_v0_converter(monkeypatch)
+    path = Path(__file__).parents[1] / "datasets/openthoughts_agent_sft/sample_std.json"
+    row = json.loads(path.read_text())[2]
+    transcript = row["steps"][17]["message"]
+    assert "ls -la patsy/desc.py" in transcript
+    messages = converter.process_row(json.dumps(row), False, "execute_bash", "", {})[
+        "conversations"
+    ]
+    (index,) = [i for i, message in enumerate(messages) if transcript in message["content"]]
+    assert "<function=execute_bash>" in messages[index - 2]["content"]
+    assert "<function=finish>" in messages[index - 1]["content"]
+    assert messages[index] == {
+        "role": "user",
+        "content": "EXECUTION RESULT of [execute_bash]:\n" + transcript,
+    }
+
+
+def test_terminal_input_reaches_openhands_v0(monkeypatch):
+    converter = import_openhands_v0_converter(monkeypatch)
+    line = atif_line(
+        "control-keys",
+        [
+            {"step_id": 1, "source": "user", "message": "Interrupt."},
+            {
+                "step_id": 2,
+                "source": "agent",
+                "message": "",
+                "tool_calls": [
+                    {
+                        "tool_call_id": key,
+                        "function_name": "terminal",
+                        "arguments": {"command": key, "is_input": True},
+                    }
+                    for key in ("C-c", "C-d")
+                ],
+            },
+        ],
+    )
+    messages = converter.process_row(line, False, "execute_bash", "", {})["conversations"]
+    assert len(messages) == 3
+    for key, message in zip(("C-c", "C-d"), messages[1:]):
+        assert "<function=execute_bash>" in message["content"]
+        assert f"<parameter=command>\n{key}\n" in message["content"]
+        assert "<parameter=is_input>\ntrue\n" in message["content"]

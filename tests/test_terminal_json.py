@@ -86,3 +86,26 @@ def test_observation_is_not_detached_or_reassigned():
     assert step.observation.results[0].content == "/example"
     assert step.message == text
     assert not step.tool_calls
+
+
+@pytest.mark.parametrize("key", ["C-c", "C-d"])
+def test_terminal_control_keys_are_input(key):
+    raw = json.dumps({"commands": [{"keystrokes": key + "\r\n"}, {"keystrokes": "echo " + key}]})
+    step = normalize(raw)
+    assert step.extra["raw_terminal_json"] == raw
+    assert [call.arguments for call in step.tool_calls] == [
+        {"command": key, "is_input": True},
+        {"command": "echo " + key},
+    ]
+
+
+def test_preparsed_control_key_keeps_its_observation():
+    call = ToolCall(tool_call_id="interrupt", function_name="bash", arguments={"command": "C-c"})
+    step = normalize(
+        "Stop the pager.",
+        tool_calls=[call],
+        observation={"results": [{"source_call_id": "interrupt", "content": "^C"}]},
+    )
+    assert step.tool_calls[0].arguments == {"command": "C-c", "is_input": True}
+    assert step.observation.results[0].source_call_id == step.tool_calls[0].tool_call_id
+    assert step.message == "Stop the pager."
