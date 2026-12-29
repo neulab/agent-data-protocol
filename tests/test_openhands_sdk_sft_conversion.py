@@ -494,3 +494,46 @@ def test_openhands_sdk_dataset_tool_observation_truncates_large_outputs():
 
     assert len(content.text) == MAX_CMD_OUTPUT_SIZE
     assert "response clipped" in content.text
+
+
+def test_terminal_json_batch_keeps_its_own_sdk_turn():
+    dataset = "nemotron_terminal_corpus"
+    row = json.loads((DATASET_PATH / dataset / "sample_std.json").read_text())[2]
+    step = row["steps"][4]
+    expected = [call["tool_call_id"] for call in step["tool_calls"]]
+    assert len(expected) == 3
+    (record,) = run_converter(dataset, [row])
+    assert_sdk_chat_record(record)
+    (turn,) = [
+        message
+        for message in record["messages"]
+        if any(call["id"] == expected[0] for call in message.get("tool_calls", []))
+    ]
+    assert [call["id"] for call in turn["tool_calls"]] == expected
+    assert content_text(turn) == step["message"]
+
+
+def test_terminal_control_keys_reach_sdk():
+    row = {
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "Interrupt."},
+            {
+                "step_id": 2,
+                "source": "agent",
+                "message": "",
+                "tool_calls": [
+                    {
+                        "tool_call_id": key,
+                        "function_name": "terminal",
+                        "arguments": {"command": key, "is_input": True},
+                    }
+                    for key in ("C-c", "C-d")
+                ],
+            },
+        ]
+    }
+    (record,) = run_converter("nemotron_terminal_corpus", [row])
+    calls = record["messages"][2]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [
+        {"command": key, "is_input": True} for key in ("C-c", "C-d")
+    ]

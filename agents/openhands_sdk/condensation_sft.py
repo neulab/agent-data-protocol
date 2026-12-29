@@ -40,6 +40,7 @@ from tenacity import (
 
 from agents.openhands_sdk.std_to_sft import (
     SDKEventBuilder,
+    action_batch_at,
     append_message_action,
     normalize_message_content,
     register_metadata_tools,
@@ -422,12 +423,8 @@ async def append_standardized_events_with_condensation_async(
         event = trajectory.content[index]
         if isinstance(event, (ApiAction, CodeAction)):
             await emit_condensation_boundary_if_needed()
-            action_batch: list[ApiAction | CodeAction] = []
-            while index < len(trajectory.content) and isinstance(
-                trajectory.content[index], (ApiAction, CodeAction)
-            ):
-                action_batch.append(trajectory.content[index])
-                index += 1
+            action_batch = action_batch_at(trajectory, index)
+            index += len(action_batch)
             batch_number += 1
             builder.append_action_batch(action_batch, batch_number=batch_number)
             update_last_safe_events()

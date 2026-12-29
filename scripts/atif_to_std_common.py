@@ -25,6 +25,7 @@ RESPONSE_FORMAT_PROMPT = re.compile(
     r"\nYour response should use the following format:.*\Z",
     re.DOTALL,
 )
+TERMINAL_CONTROL_KEYS = ("C-c", "C-d")
 TERMINAL_TASK_DESCRIPTION_MARKER = "\n\nTask Description:\n"
 
 
@@ -152,40 +153,69 @@ def split_terminal_task_description_prompt(trajectory: ATIFTrajectory) -> bool:
     return True
 
 
-def structure_terminal_completion_step(step: Step) -> bool:
-    if step.source != "agent" or step.tool_calls or step.observation is not None:
-        return False
-    text = content_to_text(step.message).strip()
-    if not text.startswith("{"):
-        return False
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        return False
-    if not isinstance(payload, dict) or payload.get("task_complete") is not True:
-        return False
-    commands = payload.get("commands") or []
-    if not isinstance(commands, list) or any(
-        isinstance(command, dict) and str(command.get("keystrokes") or "").strip()
-        for command in commands
+def terminal_arguments(keys: str) -> dict[str, Any]:
+    command = keys.rstrip("\r\n")
+    if command in TERMINAL_CONTROL_KEYS:
+        return {"command": command, "is_input": True}
+    return {"command": command}
+
+
+def structure_terminal_json_step(step: Step) -> bool:
+    """Convert a complete text-only action batch, leaving ambiguous steps intact."""
+    if (
+        step.source != "agent"
+        or step.tool_calls
+        or step.observation is not None
+        or "raw_terminal_json" in (step.extra or {})
+        or not isinstance(step.message, str)
+        or not step.message.lstrip().startswith("{")
     ):
         return False
-    message_parts = [
-        str(payload.get("analysis") or "").strip(),
-        str(payload.get("plan") or "").strip(),
-    ]
-    message = "\n\n".join(part for part in message_parts if part)
-    if not message:
+    try:
+        payload = json.loads(step.message)
+    except json.JSONDecodeError:
         return False
-    step.message = message
-    step.tool_calls = [
-        ToolCall(
-            tool_call_id="call_1",
-            function_name="finish",
-            arguments={"message": message, "task_completed": True},
-            extra={"raw_format": "terminal_json"},
+
+    commands = payload.get("commands", [])
+    complete = payload.get("task_complete", False)
+    if not isinstance(commands, list) or not isinstance(complete, bool):
+        return False
+    parts = [payload.get(key, "") for key in ("analysis", "plan")]
+    if not all(isinstance(part, str) for part in parts):
+        return False
+    message = "\n\n".join(part.strip() for part in parts if part.strip())
+
+    calls = []
+    for index, command in enumerate(commands, start=1):
+        keys = command.get("keystrokes") if isinstance(command, dict) else None
+        # Enter-only input is not a standalone shell command. Never keep
+        # just part of a batch, even if it also declares task completion.
+        if not isinstance(keys, str) or not keys.strip():
+            return False
+        calls.append(
+            ToolCall(
+                tool_call_id=f"terminal_{step.step_id}_{index}",
+                function_name="terminal",
+                arguments=terminal_arguments(keys),
+                extra={"raw_format": "terminal_json"},
+            )
         )
-    ]
+    if complete:
+        if not message:
+            return False
+        calls.append(
+            ToolCall(
+                tool_call_id=f"finish_{step.step_id}",
+                function_name="finish",
+                arguments={"message": message, "task_completed": True},
+                extra={"raw_format": "terminal_json"},
+            )
+        )
+    if not calls:
+        return False
+    step.extra = {**(step.extra or {}), "raw_terminal_json": step.message}
+    step.message = message
+    step.tool_calls = calls
     return True
 
 
@@ -206,11 +236,24 @@ def standardize_tools(trajectory: ATIFTrajectory) -> ATIFTrajectory:
     return normalized
 
 
+def normalize_terminal_steps(trajectory: ATIFTrajectory) -> None:
+    split_terminal_task_description_prompt(trajectory)
+    for step in trajectory.steps:
+        if not step.tool_calls:
+            structure_terminal_json_step(step)
+            continue
+        # The raw converter may already have extracted commands from a batch.
+        for call in step.tool_calls:
+            if (
+                call.function_name == "terminal"
+                and call.arguments.get("command") in TERMINAL_CONTROL_KEYS
+            ):
+                call.arguments.setdefault("is_input", True)
+
+
 def normalize_terminal_trajectory(trajectory: ATIFTrajectory) -> ATIFTrajectory:
     normalized = standardize_tools(normalize_atif_trajectory(trajectory))
-    split_terminal_task_description_prompt(normalized)
-    for step in normalized.steps:
-        structure_terminal_completion_step(step)
+    normalize_terminal_steps(normalized)
     normalized.steps = renumber_steps(
         [step for step in normalized.steps if not is_empty_message_only_step(step)]
     )

@@ -703,7 +703,10 @@ def heredoc_command(interpreter: str, language: str, content: str) -> str:
 def map_code_action(event: CodeAction) -> tuple[str, dict[str, Any]]:
     language = event.language.lower()
     if language in SHELL_CODE_LANGUAGES:
-        return "terminal", {"command": event.content}
+        args: dict[str, Any] = {"command": event.content}
+        if event.is_input:
+            args["is_input"] = True
+        return "terminal", args
     if language in HEREDOC_INTERPRETERS:
         return "terminal", {
             "command": heredoc_command(
@@ -936,6 +939,19 @@ def append_message_action(builder: SDKEventBuilder, event: MessageAction) -> Non
     )
 
 
+def action_batch_at(trajectory: Trajectory, index: int) -> list[ApiAction | CodeAction]:
+    """Do not coalesce an explicit batch with adjacent calls lacking observations."""
+    batch_id = trajectory.content[index].batch_id
+    batch: list[ApiAction | CodeAction] = []
+    while index < len(trajectory.content):
+        event = trajectory.content[index]
+        if not isinstance(event, (ApiAction, CodeAction)) or event.batch_id != batch_id:
+            break
+        batch.append(event)
+        index += 1
+    return batch
+
+
 def append_standardized_events(
     conversation: Conversation,
     trajectory: Trajectory,
@@ -948,12 +964,8 @@ def append_standardized_events(
     while index < len(trajectory.content):
         event = trajectory.content[index]
         if isinstance(event, (ApiAction, CodeAction)):
-            action_batch: list[ApiAction | CodeAction] = []
-            while index < len(trajectory.content) and isinstance(
-                trajectory.content[index], (ApiAction, CodeAction)
-            ):
-                action_batch.append(trajectory.content[index])
-                index += 1
+            action_batch = action_batch_at(trajectory, index)
+            index += len(action_batch)
             batch_number += 1
             builder.append_action_batch(action_batch, batch_number=batch_number)
             continue
