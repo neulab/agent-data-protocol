@@ -39,15 +39,16 @@ def regenerate_sample_std(dataset_dir: Path) -> str:
         raise FileNotFoundError(f"{dataset_dir.name} is missing sample_atif.json or atif_to_std.py")
 
     env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
     existing_pythonpath = os.environ.get("PYTHONPATH", "")
     env["PYTHONPATH"] = os.pathsep.join(
         entry for entry in [str(REPO_ROOT), existing_pythonpath] if entry
     )
-    atif_rows = json.loads(sample_atif.read_text())
+    atif_rows = json.loads(sample_atif.read_text(encoding="utf-8"))
     result = subprocess.run(
         [sys.executable, str(converter)],
         input=render_jsonl(atif_rows),
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=True,
         env=env,
@@ -62,12 +63,12 @@ def check_dataset(dataset_dir: Path, update: bool) -> tuple[bool, str]:
         return True, f"skip {dataset_dir.name}: missing sample_std.json"
 
     regenerated = regenerate_sample_std(dataset_dir)
-    current = sample_std.read_text()
+    current = sample_std.read_text(encoding="utf-8")
     if regenerated == current:
         return True, f"ok {dataset_dir.name}"
 
     if update:
-        sample_std.write_text(regenerated)
+        sample_std.write_text(regenerated, encoding="utf-8")
         sft_dir = dataset_dir / "sample_sft"
         sft_warning = (
             " (re-run agents/*/std_to_sft.py to refresh sample_sft/)" if sft_dir.is_dir() else ""
