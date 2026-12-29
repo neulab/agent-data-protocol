@@ -348,17 +348,14 @@ def test_openhands_sdk_condensation_utility_emits_llm_summaries_after_trajectori
     assert trajectory_records[0]["id"] == f"{source_id}__trajectory_0001"
     assert prompt_records[0]["id"] == f"{source_id}__condensation_0001"
     assert trajectory_records[1]["id"] == f"{source_id}__trajectory_0002"
-    assert prompt_records[0]["messages"] == [
-        {
-            "role": "user",
-            "content": prompt_records[0]["messages"][0]["content"],
-        },
-        {"role": "assistant", "content": "[ATIF condensation test summary]"},
-    ]
-    assert prompt_records[0]["messages"][0]["content"].startswith(
-        "You are maintaining a context-aware state summary"
-    )
-    assert "<EVENT>" in prompt_records[0]["messages"][0]["content"]
+    # Older SDKs include the instructions in the user message. Newer SDKs use a system message.
+    *prompt, summary = prompt_records[0]["messages"]
+    assert [message["role"] for message in prompt] in (["user"], ["system", "user"])
+    assert prompt[0]["content"].startswith("You are maintaining a context-aware state summary")
+    events = prompt[-1]["content"]
+    assert "<EVENT>" in events and "</EVENT>" in events
+    assert source["steps"][0]["message"] in events
+    assert summary == {"role": "assistant", "content": "[ATIF condensation test summary]"}
     assert prompt_records[0]["metadata"]["prompt_token_count_before_condensation"] > 2000
     assert prompt_records[0]["metadata"]["forgotten_event_count"] > 0
     assert prompt_records[0]["metadata"]["condensation_output"] == "llm"
