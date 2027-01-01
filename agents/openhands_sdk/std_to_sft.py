@@ -1042,14 +1042,22 @@ def process_trajectory(
     )
     if first_user_index is None:
         first_user_message = ""
-        start_index = 0
+        initial_context_end = next(
+            (
+                index
+                for index, event in enumerate(trajectory.content)
+                if not isinstance(event, (TextObservation, WebObservation, ImageObservation))
+                or event.tool_call_id is not None
+                or getattr(event, "source", None) == "agent"
+            ),
+            len(trajectory.content),
+        )
+        start_index = initial_context_end
     else:
         first_user = trajectory.content[first_user_index]
         first_user_message = first_user.content
+        initial_context_end = first_user_index
         start_index = first_user_index + 1
-    initial_context_end = (
-        first_user_index if first_user_index is not None else len(trajectory.content)
-    )
     initial_context = [
         observation_content(event)
         if isinstance(event, (TextObservation, WebObservation, ImageObservation))
@@ -1059,7 +1067,6 @@ def process_trajectory(
     ]
     if not first_user_message and initial_context:
         first_user_message = initial_context.pop(0)
-        start_index = 1
     if initial_context:
         first_user_message = "\n\n".join(
             part
