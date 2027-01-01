@@ -189,3 +189,93 @@ def test_openhands_v0_std_to_sft_accepts_atif_input():
         message["role"] == "assistant" and "<function=execute_ipython_cell>" in message["content"]
         for message in conversations
     )
+
+
+@pytest.mark.parametrize(
+    ("function_name", "raw_args", "expected_args"),
+    [
+        (
+            "finish",
+            {"message": "not solved", "task_completed": False},
+            {"message": "not solved", "task_completed": "false"},
+        ),
+        (
+            "finish",
+            {"message": "not solved", "succeeds": "false"},
+            {"message": "not solved", "task_completed": "false"},
+        ),
+        (
+            "finish",
+            {"message": "not solved", "succeeds": "False"},
+            {"message": "not solved", "task_completed": "false"},
+        ),
+        (
+            "finish",
+            {"message": "not solved", "succeeds": False},
+            {"message": "not solved", "task_completed": "false"},
+        ),
+        (
+            "finish",
+            {"message": "solved", "succeeds": "true"},
+            {"message": "solved", "task_completed": "true"},
+        ),
+        (
+            "final_answer",
+            {"answer": 0},
+            {"message": "0", "task_completed": "true"},
+        ),
+        (
+            "final_answer",
+            {"answer": False},
+            {"message": "False", "task_completed": "true"},
+        ),
+        (
+            "finish",
+            {"value": 0.0, "task_completed": False},
+            {"message": "0.0", "task_completed": "false"},
+        ),
+        (
+            "finish",
+            {"answer": "", "message": "fallback"},
+            {"message": "fallback", "task_completed": "true"},
+        ),
+        (
+            "finish",
+            {"message": "halfway", "task_completed": "partial"},
+            {"message": "halfway", "task_completed": "partial"},
+        ),
+        (
+            "finish",
+            {"message": "done"},
+            {"message": "done", "task_completed": "true"},
+        ),
+    ],
+)
+def test_normalize_atif_finish_preserves_falsy_completion_and_answer(
+    function_name, raw_args, expected_args
+):
+    from schema.atif import normalize_atif_trajectory
+
+    atif = ATIFTrajectory(
+        schema_version=ATIF_SCHEMA_VERSION,
+        trajectory_id="finish-falsy",
+        agent={"name": "test", "version": "0"},
+        steps=[
+            {
+                "step_id": 1,
+                "source": "agent",
+                "message": "",
+                "tool_calls": [
+                    {
+                        "tool_call_id": "call_1",
+                        "function_name": function_name,
+                        "arguments": raw_args,
+                    }
+                ],
+            }
+        ],
+    )
+    normalized = normalize_atif_trajectory(atif)
+    call = normalized.steps[0].tool_calls[0]
+    assert call.function_name == "finish"
+    assert call.arguments == expected_args
