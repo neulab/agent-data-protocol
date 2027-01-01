@@ -537,3 +537,82 @@ def test_terminal_control_keys_reach_sdk():
     assert [json.loads(call["function"]["arguments"]) for call in calls] == [
         {"command": key, "is_input": True} for key in ("C-c", "C-d")
     ]
+
+
+def test_userless_trajectory_does_not_leak_or_duplicate_later_events():
+    from agents.openhands_sdk import std_to_sft
+    from scripts.atif_input import ApiAction, MessageAction, TextObservation, Trajectory
+
+    trajectory = Trajectory(
+        id="userless-env-first",
+        content=[
+            TextObservation(source="environment", content="ENV_INIT_PROMPT"),
+            ApiAction(function="execute_bash", kwargs={"command": "ls"}, tool_call_id="call_1"),
+            TextObservation(source="environment", tool_call_id="call_1", content="TOOL_OUT_SECRET"),
+            MessageAction(content="FINAL_ANSWER_SECRET"),
+        ],
+    )
+    record = std_to_sft.process_trajectory(
+        trajectory, model="gpt-4o-mini", dataset_name="agenttuning_os"
+    )
+    assert_sdk_chat_record(record)
+    messages = record["messages"]
+    user_messages = [m for m in messages if m["role"] == "user"]
+    tool_messages = [m for m in messages if m["role"] == "tool"]
+    assistant_messages = [m for m in messages if m["role"] == "assistant"]
+
+    assert len(user_messages) == 1
+    assert "ENV_INIT_PROMPT" in content_text(user_messages[0])
+    assert "TOOL_OUT_SECRET" not in content_text(user_messages[0])
+    assert "FINAL_ANSWER_SECRET" not in content_text(user_messages[0])
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "call_1"
+    assert "TOOL_OUT_SECRET" in content_text(tool_messages[0])
+    assert sum(1 for m in messages if "FINAL_ANSWER_SECRET" in content_text(m)) == 1
+    assert any(content_text(m) == "FINAL_ANSWER_SECRET" for m in assistant_messages)
+
+
+def test_userless_trajectory_starting_with_action_or_assistant_message_keeps_event_zero():
+    from agents.openhands_sdk import std_to_sft
+    from scripts.atif_input import ApiAction, MessageAction, TextObservation, Trajectory
+
+    action_first = Trajectory(
+        id="userless-action-first",
+        content=[
+            ApiAction(
+                function="execute_bash",
+                kwargs={"command": "echo first"},
+                tool_call_id="call_first",
+            ),
+            TextObservation(source="environment", tool_call_id="call_first", content="first_out"),
+            MessageAction(content="done"),
+        ],
+    )
+    rec_action = std_to_sft.process_trajectory(
+        action_first, model="gpt-4o-mini", dataset_name="agenttuning_os"
+    )
+    assert_sdk_chat_record(rec_action)
+    tool_calls = [tc for m in rec_action["messages"] for tc in (m.get("tool_calls") or [])]
+    assert [tc["id"] for tc in tool_calls] == ["call_first"]
+    assert [m["tool_call_id"] for m in rec_action["messages"] if m["role"] == "tool"] == [
+        "call_first"
+    ]
+    assert rec_action["messages"][1]["content"] == "Continue trajectory userless-action-first."
+
+    assistant_first = Trajectory(
+        id="userless-assistant-first",
+        content=[
+            MessageAction(content="ASSISTANT_OPENING"),
+            ApiAction(function="execute_bash", kwargs={"command": "pwd"}, tool_call_id="call_pwd"),
+            TextObservation(source="environment", tool_call_id="call_pwd", content="/workspace"),
+        ],
+    )
+    rec_asst = std_to_sft.process_trajectory(
+        assistant_first, model="gpt-4o-mini", dataset_name="agenttuning_os"
+    )
+    assert_sdk_chat_record(rec_asst)
+    assert "ASSISTANT_OPENING" not in content_text(rec_asst["messages"][1])
+    assert any(
+        m["role"] == "assistant" and "ASSISTANT_OPENING" in content_text(m)
+        for m in rec_asst["messages"]
+    )
